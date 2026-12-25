@@ -3,6 +3,35 @@
 > 让一台 2014 年的 **Bose Wave SoundTouch（AirPlay 1 版，固件 7.2.37）** 支持 QQ 音乐「设备投放 / QPlay」的 DLNA 推送。
 > 已实测：**QQ 音乐能搜索到设备并显示“已连接”，`SetAVTransportURI` 正常下发歌曲 URL，音箱可拉流播放。**
 
+## 🚀 小白一键工具（免安装，Windows 双击即用）
+
+**下载**：到 [Releases 页面](https://github.com/r4x2t7/bose-wave-soundtouch-dlna-fix/releases) 下载 `BoseWaveUnlocker.exe`（已内嵌所有依赖，无需装 Python）。
+
+打开后只有两个按钮，按顺序点就行：
+1. 输入音箱 IP（或点「扫描局域网音箱」自动找 IP），点 **【① 阶段 1：解锁 Root Telnet】** —— 自动下载/校验官方 7.2.21 固件（国内下载失败可在代理栏填 `http://127.0.0.1:7897`）、打 telnet 补丁、上传到 17008 并等它重启验证 root。
+2. 阶段 1 成功后，点 **【② 阶段 2：开启 QQ 音乐 DLNA】** —— 自动打三合一补丁、自检 MD5、写入 A/B 备用槽、刷后挂载校验无误再切回重启。
+3. 完成后打开 **QQ 音乐 → 我的 → 设备投放（QPlay）**，约 30 秒出现 `LISA - 你的音箱名`，点连接即可。
+
+> 刷机全程保持音箱**通电**；原系统保留在另一个 A/B 槽里可回退。
+> 第二阶段分步教程帖（中英双语）：
+> - [Stage 1: 解锁 Root Telnet（中文 + English）](docs/stage1_root_telnet_post.md)
+
+### AI Agent Skill（DeepSeek Harness / Claude Code 兼容 SKILL.md 规范）
+
+本仓库自带 Skill：`skill/bose-wave-soundtouch/SKILL.md`（内置 CLI 脚本 `scripts/bose_tool.py` + 绿色 `lzo.pyd`）。
+- **DSH 本地安装**：把整个 `skill/bose-wave-soundtouch` 目录复制到 `~/.dsh/skills/` 下，重启/刷新会话后，在对话里提到“Bose Wave SoundTouch 改 QQ 音乐 / 解锁 root”会自动加载本 Skill。
+- 命令行手动调用示例：
+  ```bash
+  python skill/bose-wave-soundtouch/scripts/bose_tool.py scan
+  python skill/bose-wave-soundtouch/scripts/bose_tool.py info --host 192.168.10.5
+  ```
+
+### 后续接入 HomeKit / Home Assistant
+
+见 **[docs/HOMEKIT.md](docs/HOMEKIT.md)**：
+- **最快方式（不用刷机）**：Home Assistant（HA）里装官方 `Bose SoundTouch` 集成（走本机 `8090` API），再开 `HomeKit Bridge` 桥接，iPhone「家庭」App 和 Siri 就能控制音量/音源/开关。
+- 如果你说的“苹果那个 HA 协议”指的是 **Apple HomeKit（HAP 协议）** 本身，后续也支持直接在音箱上用 root 跑一个轻量 HAP 服务（工具里已预留 HomeKit 标签页）。
+
 ![音箱实物](docs/speaker.jpg)
 
 ## 效果
