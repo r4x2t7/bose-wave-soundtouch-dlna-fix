@@ -29,6 +29,15 @@ os.makedirs(BUILD, exist_ok=True)
 os.makedirs(os.path.join(BUILD, "gen"), exist_ok=True)
 os.makedirs(os.path.join(BUILD, "classes"), exist_ok=True)
 
+# 内核二进制不放进 Git 源码，缺失时从 Release 下载到 assets 供打包
+kpath = os.path.join(APP_DIR_SRC := os.path.join(ROOT, "app", "src", "main"), "assets", "kernel_7.2.21.uimage")
+if not os.path.exists(kpath):
+    import urllib.request
+    os.makedirs(os.path.dirname(kpath), exist_ok=True)
+    kurl = "https://github.com/r4x2t7/bose-wave-soundtouch-dlna-fix/releases/download/v1.1.0/linux_patched.uimage"
+    print("Downloading kernel asset from Release:", kurl)
+    urllib.request.urlretrieve(kurl, kpath)
+
 def run(cmd):
     print(">>", " ".join(os.path.basename(c) if c.endswith(".exe") or c.endswith(".bat") else c for c in cmd[:2]), "...")
     r = subprocess.run(cmd, capture_output=True, encoding="utf-8", errors="replace")

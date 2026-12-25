@@ -6,3 +6,4 @@ __pycache__/
 .venv/
 release/
 android/build_out/
+android/app/src/main/assets/kernel_7.2.21.uimage
