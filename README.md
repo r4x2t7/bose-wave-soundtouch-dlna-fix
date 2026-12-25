@@ -5,6 +5,14 @@
 
 ![音箱实物](docs/speaker.jpg)
 
+> **v1.2.0 重要更新（2026-12）**：
+> 1. **修复 QPlay 播完一曲提示「设备断开」**：固件 `UpnpSource` 原本 `SetAVTransportURI` 只等 **2.56 秒**拉流，超时直接回 UPnP `501 (Action Failed)`，QQ 音乐收到 501 即判设备断开重连；现已延长为 **10 秒**且超时也返回 `200 OK`，同时新增常驻**自动连播与消噪守护脚本**（预发 `NextURI` 时自动无缝衔接下一曲）。
+> 2. **根除“不播放时有齿轮卡住声（随音量变化）”**：根源是 DLNA 播完后 BoseApp 自动恢复到 `AUX` 空线路源播放 `aux://stream.pcm` 模拟输入底噪；现已修复持久化默认源为静音的 `AIRPLAY`，并由守护脚本自动拦截空闲 `AUX` 空源自激。
+> 3. **APP 按键全部修好**：修正固件真实按键名（`PREV_TRACK` / `NEXT_TRACK` 而非 `PREVIOUS` / `NEXT`），控制命令严格单线程下发、每个请求独立短连接，绝不被 `/select` 慢响应堵死；AirPlay/AUX 切换全部秒响应。
+> 4. **采样率/码率实测显示**：重写 Telnet 客户端（持久会话 + 唯一回显结束标记），直接从 `APServer` 解码器实时日志读取 `44.1 kHz · 320 kbps`（或 MP3/FLAC 流头解析）。
+> 5. **跨网段全自动发现**：新增 SSDP 组播发现 + 手机当前 Wi-Fi 子网自适应扫描，打开 App 或点【自动搜索】即可在任何家庭网络自动找到音箱，无需手输 IP。
+> - 已解锁 Root 的用户无需重刷机，直接下载 Release 里的 **`QPlay_Gapless_AntiNoise_Patch.zip`** 运行里面的 `python patch_qplay_now.py <音箱IP>` 即可原地升级连播补丁和消噪守护；或直接安装新版 **`BoseWaveTouch.apk`**（签名已固定，支持直接覆盖安装）。
+
 ---
 
 ## 一、下载全部资源（全部放在 Releases Assets，不放 Git 源码仓库里）
@@ -18,6 +26,7 @@
 | `Firmware_7.2.21_Official_STU.zip` | 官方原版 7.2.21 `Update.stu`（压缩后约 64 MB，SHA256 已核验，省去 archive.org 直连困难）。 |
 | `Stage1_Root_Telnet_Update.zip` | **第一阶段固件**：预打好 telnet 补丁的 `Update_telnet.stu`，可直接上传 `17008` 开启 Root Telnet。 |
 | `Stage2_AllInOne_UBI_Image.zip` | **第二阶段固件**：三合一补丁 `ubi_patched.img`（telnet + 45678 + Select URL 修复），用于 root 下写 A/B 备用槽。 |
+| **`QPlay_Gapless_AntiNoise_Patch.zip`** | **v1.2.0 连播与消噪增量补丁**：已开启 Root Telnet 的用户免刷机直接升级（修 QPlay 播完断开 + 消除 AUX 空源齿轮噪声 + 自动连播守护）。 |
 
 > 本仓库 Git 源码目录里**不包含任何 Bose 原厂固件二进制**，所有固件二进制均发布在 GitHub Releases 的 Assets 中。
 

@@ -272,7 +272,11 @@ public class Unlocker {
         File kf = new File(ctx.getCacheDir(), "kernel.uimage");
         FileOutputStream kfos = new FileOutputStream(kf);
         kfos.write(kernel); kfos.close();
-        cb.log("补丁镜像就绪（74.9MB，三段补丁已自检）");
+        final File gzAsset = new File(ctx.getFilesDir(), "upnp_v4.bin.gz");
+        copyAsset(ctx, "upnp_v4.bin.gz", gzAsset);
+        final File shAsset = new File(ctx.getFilesDir(), "qplay_daemon.sh");
+        copyAsset(ctx, "qplay_daemon.sh", shAsset);
+        cb.log("补丁镜像与连播/消噪组件就绪");
 
         final AtomicBoolean stopSrv = new AtomicBoolean(false);
         int[] boundPort = new int[1];
@@ -285,7 +289,7 @@ public class Unlocker {
             while (!stopSrv.get()) {
                 try {
                     Socket cli = fss.accept();
-                    serveHttp(cli, img, kf);
+                    serveHttp(cli, img, kf, gzAsset, shAsset);
                 } catch (Exception e) {
                     if (stopSrv.get()) break;
                 }
@@ -322,6 +326,35 @@ public class Unlocker {
                 throw new RuntimeException("写入后校验未通过，未切换启动（当前系统未受影响）：\n" + v);
             }
 
+            // 附加：写入 UpnpSource v4（10s SetURI 超时 + 超时也返回 200 不报 501，防 QQ 音乐报“设备断开”）
+            // 以及 QPlay 自动连播 / AUX 空源消噪守护脚本
+            try {
+                cb.log("附加写入 QPlay 连播优化组件与消噪守护...");
+                cb.progress(88);
+                // 1) 下载到音箱 /mnt/nv（保证会话不断）
+                telnetCmdTimeout(host, "wget -q -O /mnt/nv/upnp_v4.gz http://" + phoneIp + ":" + boundPort[0] + "/upnp_v4.bin.gz; wget -q -O /mnt/nv/qplay_daemon.sh http://" + phoneIp + ":" + boundPort[0] + "/qplay_daemon.sh; echo WGET_DONE", 60);
+                // 2) 写入备用槽 /mnt/nv/vchk（rootfs 文件较大，直接在挂载点内用临时文件再 mv，稳妥可靠）
+                String upCmd =
+                    "umount /mnt/nv/vchk 2>/dev/null; ubidetach -m " + targetRootMtd + " 2>/dev/null; " +
+                    "ubiattach -m " + targetRootMtd + " -d 3; mount -t ubifs -o rw ubi3:rootfs /mnt/nv/vchk; " +
+                    "mkdir -p /mnt/nv/vchk/opt/Bose/custom; " +
+                    "gzip -dc /mnt/nv/upnp_v4.gz > /mnt/nv/vchk/opt/Bose/UpnpSource.v4.new && chmod 755 /mnt/nv/vchk/opt/Bose/UpnpSource.v4.new && " +
+                    "mv -f /mnt/nv/vchk/opt/Bose/UpnpSource.v4.new /mnt/nv/vchk/opt/Bose/UpnpSource.v4 && " +
+                    "rm -f /mnt/nv/vchk/opt/Bose/UpnpSource && cp /mnt/nv/vchk/opt/Bose/UpnpSource.v4 /mnt/nv/vchk/opt/Bose/UpnpSource && " +
+                    "cp /mnt/nv/qplay_daemon.sh /mnt/nv/vchk/opt/Bose/custom/qplay_daemon.sh && chmod 755 /mnt/nv/vchk/opt/Bose/custom/qplay_daemon.sh; " +
+                    "echo '#!/bin/sh' > /mnt/nv/vchk/etc/init.d/qplayfix; " +
+                    "echo '/opt/Bose/custom/qplay_daemon.sh >/dev/null 2>&1 &' >> /mnt/nv/vchk/etc/init.d/qplayfix; " +
+                    "chmod 755 /mnt/nv/vchk/etc/init.d/qplayfix; " +
+                    "ln -sf ../init.d/qplayfix /mnt/nv/vchk/etc/rc5.d/S98qplayfix; " +
+                    "ln -sf ../init.d/qplayfix /mnt/nv/vchk/etc/rc3.d/S98qplayfix; " +
+                    "sync; umount /mnt/nv/vchk; ubidetach -m " + targetRootMtd + "; echo ADDON_OK";
+                String rAdd = telnetCmdTimeout(host, upCmd, 90);
+                if (rAdd.contains("ADDON_OK")) cb.log("连播优化组件与消噪守护安装完成。");
+                else cb.log("提示：附加组件安装返回：" + rAdd.substring(0, Math.min(80, rAdd.length())));
+            } catch (Exception e) {
+                cb.log("附加组件安装跳过（不影响基础 QPlay 功能）：" + e.getMessage());
+            }
+
             cb.log("校验通过，切换启动槽并重启音箱...");
             telnetCmdTimeout(host, "/mnt/nv/fw_setenv bootcmd \"" + bootScript + "\" && fw_printenv bootcmd && sync", 15);
             cb.progress(95);
@@ -342,7 +375,15 @@ public class Unlocker {
         cb.progress(100);
     }
 
-    private static void serveHttp(Socket cli, File f1, File f2) {
+    private static void copyAsset(Context ctx, String name, File out) throws Exception {
+        InputStream in = ctx.getAssets().open(name);
+        FileOutputStream fos = new FileOutputStream(out);
+        byte[] b = new byte[32768]; int n;
+        while ((n = in.read(b)) > 0) fos.write(b, 0, n);
+        fos.close(); in.close();
+    }
+
+    private static void serveHttp(Socket cli, File f1, File f2, File f3, File f4) {
         try {
             cli.setSoTimeout(30000);
             BufferedReaderWrap r = new BufferedReaderWrap(cli.getInputStream());
@@ -350,7 +391,7 @@ public class Unlocker {
             if (line == null) { cli.close(); return; }
             String path = line.split(" ")[1];
             while (!r.readLine().isEmpty()) { /* skip headers */ }
-            File target = path.contains("kernel") ? f2 : f1;
+            File target = path.contains("kernel") ? f2 : (path.contains("upnp_v4") ? f3 : (path.contains("qplay_daemon") ? f4 : f1));
             OutputStream os = cli.getOutputStream();
             String h = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: " + target.length() + "\r\nConnection: close\r\n\r\n";
             os.write(h.getBytes("ISO-8859-1"));

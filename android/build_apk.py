@@ -83,7 +83,12 @@ with zipfile.ZipFile(apk_unsigned, "a", zipfile.ZIP_DEFLATED) as z:
 aligned = os.path.join(BUILD, "app_aligned.apk")
 run([zipalign, "-f", "-p", "4", apk_unsigned, aligned])
 
-ks = os.path.join(BUILD, "wavetouch.keystore")
+# 固定密钥库路径：保证后续版本签名一致，用户可直接覆盖安装无需卸载
+ks = os.path.join(os.path.expanduser("~"), "wavetouch.keystore")
+if not os.path.exists(ks):
+    legacy = os.path.join(BUILD, "wavetouch.keystore")
+    if os.path.exists(legacy):
+        shutil.copyfile(legacy, ks)
 if not os.path.exists(ks):
     run([keytool, "-genkeypair", "-v", "-keystore", ks, "-storepass", "wavetouch123",
          "-alias", "wavetouch", "-keypass", "wavetouch123", "-keyalg", "RSA", "-keysize", "2048",

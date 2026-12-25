@@ -14,12 +14,9 @@ import android.net.wifi.WifiManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.PowerManager;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
-import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -31,54 +28,49 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 
 import java.io.InputStream;
-import java.net.DatagramPacket;
-import java.net.DatagramSocket;
-import java.net.InetAddress;
 import java.net.URL;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public class MainActivity extends Activity {
     private static final int BG = Color.rgb(18, 18, 18);
     private static final int CARD = Color.rgb(30, 30, 30);
     private static final int CARD2 = Color.rgb(40, 40, 40);
     private static final int GREEN = Color.rgb(29, 185, 84);
+    private static final int BLUE = Color.rgb(25, 118, 210);
     private static final int TEXT = Color.rgb(244, 244, 244);
     private static final int SUB = Color.rgb(175, 175, 175);
     private static final int AMBER = Color.rgb(235, 170, 40);
 
     private SharedPreferences prefs;
     private SoundTouchApi api;
-    private String host = "192.168.10.5";
+    private String host = "";
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newCachedThreadPool();
-    private boolean polling = true;
+    private final ExecutorService cmdIo = Executors.newSingleThreadExecutor(); // 所有控制命令严格单线程串行下发
+    private volatile boolean polling = true;
+    private volatile boolean discovering = false;
     private boolean muteBusy = false;
-    private String lastTrackKey = "";
-
-    // Main UI widgets
-    private LinearLayout root, content, playCol, unlockTab;
-    private View playTabView;
-    private TextView tvHeaderName, tvConn, tabPlayBtn, tabUnlockBtn;
-    private ImageView ivArt;
-    private TextView tvTrack, tvArtist, tvSource, tvQuality, tvQualitySrc, tvCurTime, tvTotTime, tvPlayBtn, tvMute, tvVolLabel, tvBassLabel;
-    private SeekBar sbProgress, sbVolume, sbBass;
     private boolean seekTouching = false;
-    private Bitmap curArtBitmap = null;
     private String loadedArtUrl = "";
 
-    // Unlock UI widgets
-    private TextView stTelnet, stDlna, stFw;
-    private TextView unlockLog;
+    // 控件
+    private LinearLayout root, content, unlockTab;
+    private View playTabView;
+    private TextView tvHeaderName, tvConn, tvIpLabel, tabPlayBtn, tabUnlockBtn;
+    private ImageView ivArt;
+    private TextView tvTrack, tvArtist, tvSource, tvQuality, tvQualitySrc, tvCurTime, tvTotTime, tvPlayBtn, tvMute, tvVolLabel, tvBassLabel, toastLabel;
+    private SeekBar sbProgress, sbVolume, sbBass;
+    private TextView stTelnet, stDlna, stFw, unlockLog;
     private ProgressBar pbUnlock;
     private ScrollView unlockScroll;
-    private int lastQualityProbe = 0;
+    private AtomicBoolean qualityBusy = new AtomicBoolean(false);
+    private AtomicBoolean pollBusy = new AtomicBoolean(false);
+    private AudioInfoProbe.Quality lastGoodQuality = null;
+    private long lastQualityChange = 0;
 
-    private int dp(float v) {
-        return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
-    }
+    private int dp(float v) { return (int) (v * getResources().getDisplayMetrics().density + 0.5f); }
 
     private GradientDrawable bg(int color, float radiusDp) {
         GradientDrawable g = new GradientDrawable();
@@ -102,10 +94,10 @@ public class MainActivity extends Activity {
         getWindow().setStatusBarColor(Color.rgb(12, 12, 12));
         getWindow().setNavigationBarColor(Color.rgb(12, 12, 12));
         prefs = getSharedPreferences("wt", Context.MODE_PRIVATE);
-        host = prefs.getString("host", "192.168.10.5");
+        // 首次启动不硬编码 192.168.10.5，先看有没有保存的 IP，再自动发现
+        host = prefs.getString("host", "");
         api = new SoundTouchApi(host);
 
-        // MulticastLock 方便局域网发现
         try {
             WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
             WifiManager.MulticastLock ml = wm.createMulticastLock("wt-mdns");
@@ -121,22 +113,31 @@ public class MainActivity extends Activity {
         buildHeader();
         buildTabs();
 
+        toastLabel = tv("", 12, GREEN, Typeface.BOLD);
+        toastLabel.setGravity(Gravity.CENTER);
+        toastLabel.setPadding(0, dp(2), 0, dp(4));
+        toastLabel.setVisibility(View.GONE);
+        root.addView(toastLabel);
+
         content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-1, 0, 1f);
-        root.addView(content, clp);
+        root.addView(content, new LinearLayout.LayoutParams(-1, 0, 1f));
 
         buildPlayTab();
         buildUnlockTab();
         showTab(0);
 
-        startPolling();
+        if (host.isEmpty()) {
+            autoDiscover(true);
+        } else {
+            startPolling();
+        }
     }
 
     private void buildHeader() {
         LinearLayout h = new LinearLayout(this);
         h.setOrientation(LinearLayout.VERTICAL);
-        h.setPadding(dp(20), dp(36), dp(20), dp(10));
+        h.setPadding(dp(20), dp(34), dp(20), dp(10));
 
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
@@ -145,13 +146,24 @@ public class MainActivity extends Activity {
         LinearLayout left = new LinearLayout(this);
         left.setOrientation(LinearLayout.VERTICAL);
         tvHeaderName = tv("WaveTouch", 20, TEXT, Typeface.BOLD);
-        tvConn = tv("● 连接中...", 12, SUB, Typeface.NORMAL);
+        tvConn = tv("● 搜索音箱中...", 12, SUB, Typeface.NORMAL);
+        tvIpLabel = tv(host.isEmpty() ? "未绑定 IP" : "IP " + host, 11, SUB, Typeface.NORMAL);
         left.addView(tvHeaderName);
         left.addView(tvConn);
+        left.addView(tvIpLabel);
         top.addView(left, new LinearLayout.LayoutParams(0, -2, 1f));
 
+        Button bScan = new Button(this);
+        bScan.setText("自动搜索");
+        bScan.setTextColor(Color.BLACK);
+        bScan.setTextSize(12);
+        bScan.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        bScan.setBackground(bg(GREEN, 20));
+        bScan.setOnClickListener(v -> autoDiscover(false));
+        top.addView(bScan, lpMarginRight(8));
+
         Button bSet = new Button(this);
-        bSet.setText("设备 IP");
+        bSet.setText("IP");
         bSet.setTextColor(TEXT);
         bSet.setTextSize(12);
         bSet.setBackground(bg(CARD2, 20));
@@ -210,11 +222,9 @@ public class MainActivity extends Activity {
 
     private void buildPlayTab() {
         LinearLayout playTab = new LinearLayout(this);
-        this.playCol = playTab;
         playTab.setOrientation(LinearLayout.VERTICAL);
         playTab.setPadding(dp(18), dp(4), dp(18), dp(24));
 
-        // 封面卡片
         FrameLayout artWrap = new FrameLayout(this);
         artWrap.setPadding(dp(4), dp(4), dp(4), dp(12));
         ivArt = new ImageView(this);
@@ -223,23 +233,21 @@ public class MainActivity extends Activity {
         artBg.setCornerRadius(dp(16));
         ivArt.setBackground(artBg);
         ivArt.setImageResource(android.R.drawable.ic_media_play);
-        artWrap.addView(ivArt, new FrameLayout.LayoutParams(-1, dp(270)));
-        LinearLayout.LayoutParams awLp = new LinearLayout.LayoutParams(-1, -2);
-        playTab.addView(artWrap, awLp);
+        artWrap.addView(ivArt, new FrameLayout.LayoutParams(-1, dp(250)));
+        playTab.addView(artWrap, new LinearLayout.LayoutParams(-1, -2));
 
-        tvTrack = tv("等待音箱响应...", 23, TEXT, Typeface.BOLD);
+        tvTrack = tv("连接音箱中...", 22, TEXT, Typeface.BOLD);
         tvTrack.setSingleLine(true);
         tvTrack.setEllipsize(android.text.TextUtils.TruncateAt.END);
         playTab.addView(tvTrack);
 
-        tvArtist = tv("--", 15, SUB, Typeface.NORMAL);
+        tvArtist = tv("--", 14, SUB, Typeface.NORMAL);
         tvArtist.setPadding(0, dp(4), 0, dp(8));
         playTab.addView(tvArtist);
 
-        // 音质徽标行
         LinearLayout badgeRow = new LinearLayout(this);
         badgeRow.setOrientation(LinearLayout.HORIZONTAL);
-        tvQuality = tv("44.1 kHz · -- kbps", 12, GREEN, Typeface.BOLD);
+        tvQuality = tv("-- kHz · -- kbps", 13, GREEN, Typeface.BOLD);
         tvQuality.setBackground(bg(Color.rgb(22, 50, 32), 8));
         tvQuality.setPadding(dp(10), dp(5), dp(10), dp(5));
         tvSource = tv("音源: --", 12, TEXT, Typeface.BOLD);
@@ -249,7 +257,7 @@ public class MainActivity extends Activity {
         badgeRow.addView(tvSource);
         playTab.addView(badgeRow);
 
-        tvQualitySrc = tv("采样率/码率来源：自动检测", 11, SUB, Typeface.NORMAL);
+        tvQualitySrc = tv("音质: 实时检测中", 11, SUB, Typeface.NORMAL);
         tvQualitySrc.setPadding(0, dp(5), 0, dp(4));
         playTab.addView(tvQualitySrc);
 
@@ -262,38 +270,30 @@ public class MainActivity extends Activity {
         sbProgress.setMax(1000);
         sbProgress.setProgressTintList(android.content.res.ColorStateList.valueOf(GREEN));
         timeRow.addView(tvCurTime);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(0, -2, 1f);
-        timeRow.addView(sbProgress, slp);
+        timeRow.addView(sbProgress, new LinearLayout.LayoutParams(0, -2, 1f));
         timeRow.addView(tvTotTime);
         playTab.addView(timeRow);
-        sbProgress.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar sb, int p, boolean fromUser) {}
-            public void onStartTrackingTouch(SeekBar sb) { seekTouching = true; }
-            public void onStopTrackingTouch(SeekBar sb) {
-                seekTouching = false; // 老款固件不支持任意 seek，进度条只读显示
-            }
-        });
 
-        // 播放控制大按钮行
+        // 播放控制按钮行
         LinearLayout controls = new LinearLayout(this);
         controls.setOrientation(LinearLayout.HORIZONTAL);
         controls.setGravity(Gravity.CENTER);
-        controls.setPadding(0, dp(6), 0, dp(14));
+        controls.setPadding(0, dp(8), 0, dp(14));
 
+        TextView bStop = roundBtn("■", 20, CARD2, TEXT);
         TextView bPrev = roundBtn("⏮", 26, CARD2, TEXT);
         tvPlayBtn = roundBtn("▶", 30, GREEN, Color.BLACK);
         TextView bNext = roundBtn("⏭", 26, CARD2, TEXT);
-        TextView bStop = roundBtn("■", 20, CARD2, TEXT);
 
-        bPrev.setOnClickListener(v -> runKey("PREVIOUS"));
-        tvPlayBtn.setOnClickListener(v -> runKey("PLAY_PAUSE"));
-        bNext.setOnClickListener(v -> runKey("NEXT"));
-        bStop.setOnClickListener(v -> runKey("STOP"));
+        bStop.setOnClickListener(v -> sendKey("STOP", "停止"));
+        bPrev.setOnClickListener(v -> sendKey("PREV_TRACK", "上一曲"));
+        tvPlayBtn.setOnClickListener(v -> sendKey("PLAY_PAUSE", "播放/暂停"));
+        bNext.setOnClickListener(v -> sendKey("NEXT_TRACK", "下一曲"));
 
-        controls.addView(bStop, roundLp(44, 44, 8));
-        controls.addView(bPrev, roundLp(56, 56, 8));
-        controls.addView(tvPlayBtn, roundLp(74, 74, 8));
-        controls.addView(bNext, roundLp(56, 56, 8));
+        controls.addView(bStop, roundLp(48, 48, 8));
+        controls.addView(bPrev, roundLp(60, 60, 8));
+        controls.addView(tvPlayBtn, roundLp(76, 76, 8));
+        controls.addView(bNext, roundLp(60, 60, 8));
         playTab.addView(controls);
 
         // 音量 / Bass 卡片
@@ -303,18 +303,24 @@ public class MainActivity extends Activity {
         vcard.setPadding(dp(16), dp(12), dp(16), dp(12));
 
         LinearLayout vr1 = new LinearLayout(this);
-        tvVolLabel = tv("音量 0", 13, TEXT, Typeface.BOLD);
-        tvMute = tv("静音", 12, AMBER, Typeface.BOLD);
+        tvVolLabel = tv("音量 --", 14, TEXT, Typeface.BOLD);
+        tvMute = tv("点我静音/取消", 12, AMBER, Typeface.BOLD);
+        tvMute.setBackground(bg(CARD2, 14));
+        tvMute.setPadding(dp(12), dp(6), dp(12), dp(6));
         vr1.addView(tvVolLabel, new LinearLayout.LayoutParams(0, -2, 1f));
         vr1.addView(tvMute);
-        tvMute.setOnClickListener(v -> {
-            io.execute(() -> {
-                api.key("MUTE");
-                try { Thread.sleep(300); } catch (Exception ignored) {}
-                runAsyncRefresh();
-            });
-        });
+        tvMute.setOnClickListener(v -> sendKey("MUTE", "静音切换"));
         vcard.addView(vr1);
+
+        LinearLayout volBtns = new LinearLayout(this);
+        volBtns.setPadding(0, dp(8), 0, dp(4));
+        Button bVolDown = smallBtn("音量 -", CARD2);
+        Button bVolUp = smallBtn("音量 +", CARD2);
+        bVolDown.setOnClickListener(v -> sendKey("VOLUME_DOWN", "音量 -"));
+        bVolUp.setOnClickListener(v -> sendKey("VOLUME_UP", "音量 +"));
+        volBtns.addView(bVolDown, lpWeight(1));
+        volBtns.addView(bVolUp, lpWeight(1));
+        vcard.addView(volBtns);
 
         sbVolume = new SeekBar(this);
         sbVolume.setMax(100);
@@ -325,8 +331,11 @@ public class MainActivity extends Activity {
             }
             public void onStartTrackingTouch(SeekBar sb) { muteBusy = true; }
             public void onStopTrackingTouch(SeekBar sb) {
-                int p = sb.getProgress();
-                io.execute(() -> api.setVolume(p));
+                final int p = sb.getProgress();
+                cmdIo.execute(() -> {
+                    api.setVolume(p);
+                    refreshSoon();
+                });
                 muteBusy = false;
             }
         });
@@ -344,35 +353,50 @@ public class MainActivity extends Activity {
             }
             public void onStartTrackingTouch(SeekBar sb) { muteBusy = true; }
             public void onStopTrackingTouch(SeekBar sb) {
-                int b = sb.getProgress() - 9;
-                io.execute(() -> api.setBass(b));
+                final int b = sb.getProgress() - 9;
+                cmdIo.execute(() -> api.setBass(b));
                 muteBusy = false;
             }
         });
         vcard.addView(sbBass);
-        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(-1, -2);
-        vlp.setMargins(0, 0, 0, dp(14));
-        playTab.addView(vcard, vlp);
+        playTab.addView(vcard, lpBottomMargin(14));
 
         // 音源快捷切换
-        TextView srcTitle = tv("音源切换", 14, SUB, Typeface.BOLD);
+        TextView srcTitle = tv("音源与电源（已避开慢响应接口）", 13, SUB, Typeface.BOLD);
         srcTitle.setPadding(0, 0, 0, dp(8));
         playTab.addView(srcTitle);
 
         LinearLayout srcRow = new LinearLayout(this);
         srcRow.setOrientation(LinearLayout.HORIZONTAL);
-        addSrcChip(srcRow, "CD / 本地", "LOCAL", "");
-        addSrcChip(srcRow, "AirPlay 1", "AIRPLAY", "");
-        addSrcChip(srcRow, "AUX 线路", "AUX", "");
+        addChip(srcRow, "唤醒 / 待机", CARD2, v -> sendKey("POWER", "电源唤醒/待机"));
+        addChip(srcRow, "AirPlay 音源", GREEN, v -> switchSourceAirplay());
+        addChip(srcRow, "AUX 线路", CARD2, v -> switchSourceAux());
         playTab.addView(srcRow);
 
         LinearLayout srcRow2 = new LinearLayout(this);
         srcRow2.setOrientation(LinearLayout.HORIZONTAL);
-        srcRow2.setPadding(0, dp(8), 0, 0);
-        addSrcChip(srcRow2, "唤醒 / 待机", "POWER_TOGGLE", "");
-        addSrcChip(srcRow2, "网络电台", "INTERNET_RADIO", "");
-        addSrcChip(srcRow2, "重新扫描", "RESCAN", "");
+        srcRow2.setPadding(0, dp(8), 0, dp(8));
+        addChip(srcRow2, "随机播放", CARD2, v -> sendKey("SHUFFLE_ON", "随机播放"));
+        addChip(srcRow2, "单曲循环", CARD2, v -> sendKey("REPEAT_ONE", "单曲循环"));
+        addChip(srcRow2, "关闭循环", CARD2, v -> sendKey("REPEAT_OFF", "关闭循环"));
         playTab.addView(srcRow2);
+
+        TextView preTitle = tv("预设电台 (1–6)", 13, SUB, Typeface.BOLD);
+        preTitle.setPadding(0, dp(4), 0, dp(6));
+        playTab.addView(preTitle);
+        LinearLayout pr1 = new LinearLayout(this);
+        LinearLayout pr2 = new LinearLayout(this);
+        pr2.setPadding(0, dp(6), 0, 0);
+        for (int i = 1; i <= 3; i++) {
+            final int n = i;
+            addChip(pr1, "预设 " + n, CARD2, v -> sendKey("PRESET_" + n, "预设 " + n));
+        }
+        for (int i = 4; i <= 6; i++) {
+            final int n = i;
+            addChip(pr2, "预设 " + n, CARD2, v -> sendKey("PRESET_" + n, "预设 " + n));
+        }
+        playTab.addView(pr1);
+        playTab.addView(pr2);
 
         ScrollView sv = new ScrollView(this);
         sv.setFillViewport(true);
@@ -380,9 +404,35 @@ public class MainActivity extends Activity {
         this.playTabView = sv;
     }
 
+    private Button smallBtn(String s, int color) {
+        Button b = new Button(this);
+        b.setText(s);
+        b.setTextColor(TEXT);
+        b.setTextSize(12);
+        b.setBackground(bg(color, 16));
+        return b;
+    }
+
+    private void addChip(LinearLayout row, String label, int bgCol, View.OnClickListener onClick) {
+        TextView b = tv(label, 12, bgCol == GREEN ? Color.BLACK : TEXT, Typeface.BOLD);
+        b.setGravity(Gravity.CENTER);
+        b.setBackground(bg(bgCol, 20));
+        b.setPadding(dp(8), dp(12), dp(8), dp(12));
+        b.setOnClickListener(onClick);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+        lp.setMargins(0, 0, dp(6), 0);
+        row.addView(b, lp);
+    }
+
     private LinearLayout.LayoutParams lpMarginRight(int m) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
         lp.setMargins(0, 0, dp(m), 0);
+        return lp;
+    }
+
+    private LinearLayout.LayoutParams lpBottomMargin(int m) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.setMargins(0, 0, 0, dp(m));
         return lp;
     }
 
@@ -399,23 +449,121 @@ public class MainActivity extends Activity {
         return lp;
     }
 
-    private void addSrcChip(LinearLayout row, String label, String src, String loc) {
-        TextView b = tv(label, 12, TEXT, Typeface.BOLD);
-        b.setGravity(Gravity.CENTER);
-        b.setBackground(bg(CARD2, 20));
-        b.setPadding(dp(10), dp(10), dp(10), dp(10));
-        b.setOnClickListener(v -> {
-            if ("POWER_TOGGLE".equals(src)) {
-                io.execute(() -> { api.key("POWER"); runAsyncRefresh(); });
-            } else if ("RESCAN".equals(src)) {
-                rescanSpeaker();
-            } else {
-                io.execute(() -> { api.selectSource(src, loc); runAsyncRefresh(); });
+    // ================= 控制动作 =================
+
+    private void toast(String msg) {
+        ui.post(() -> {
+            toastLabel.setText(msg);
+            toastLabel.setVisibility(View.VISIBLE);
+            toastLabel.removeCallbacks(hideToast);
+            toastLabel.postDelayed(hideToast, 1800);
+        });
+    }
+
+    private final Runnable hideToast = () -> toastLabel.setVisibility(View.GONE);
+
+    private void sendKey(String key, String label) {
+        toast("已发送: " + label);
+        cmdIo.execute(() -> {
+            boolean ok = api.key(key);
+            if (!ok) {
+                // 兼容部分固件只需 press 即可
+                api.keyPressOnly(key);
+            }
+            try { Thread.sleep(250); } catch (Exception ignored) {}
+            refreshNow();
+        });
+    }
+
+    private void switchSourceAirplay() {
+        toast("正在切换 AirPlay...");
+        cmdIo.execute(() -> {
+            // /select 在这台固件上同步响应慢（4秒左右），放在独立后台线程发，不占用控制队列
+            Thread t = new Thread(() -> api.selectSourceAsync("AIRPLAY", ""));
+            t.start();
+            try { t.join(4500); } catch (Exception ignored) {}
+            refreshNow();
+            try { Thread.sleep(2000); } catch (Exception ignored) {}
+            refreshNow();
+        });
+    }
+
+    private void switchSourceAux() {
+        toast("已发送 AUX 按键（提示：无音频线时 AUX 有底噪）");
+        cmdIo.execute(() -> {
+            // 用按键 AUX_INPUT 切换，0.08s 完成，不会像 /select 那样卡 60 秒
+            api.keyPressOnly("AUX_INPUT");
+            try { Thread.sleep(400); } catch (Exception ignored) {}
+            refreshNow();
+        });
+    }
+
+    private void refreshNow() {
+        try {
+            SoundTouchApi.State s = api.pollState();
+            applyState(s);
+        } catch (Exception ignored) {}
+    }
+
+    private void refreshSoon() {
+        try { Thread.sleep(200); } catch (Exception ignored) {}
+        refreshNow();
+    }
+
+    // ================= 自动发现 =================
+
+    private void autoDiscover(boolean initial) {
+        if (discovering) {
+            toast("正在自动搜索音箱，请稍候...");
+            return;
+        }
+        discovering = true;
+        toast("正在通过 SSDP 和网段扫描自动发现音箱...");
+        tvConn.setText("● 自动搜索局域网音箱中...");
+        tvConn.setTextColor(AMBER);
+
+        io.execute(() -> {
+            try {
+                String found = DeviceDiscovery.findFirstBose(null, true);
+                ui.post(() -> {
+                    discovering = false;
+                    if (found != null) {
+                        bindHost(found);
+                        toast("已自动找到音箱: " + found);
+                        startPollingIfNeeded();
+                    } else {
+                        tvConn.setText("● 未找到音箱（请确认手机与音箱同一 Wi-Fi）");
+                        tvConn.setTextColor(AMBER);
+                        toast("未搜到音箱，可点【IP】手动输入");
+                        if (!initial) showHostDialog();
+                    }
+                });
+            } catch (Exception e) {
+                ui.post(() -> {
+                    discovering = false;
+                    tvConn.setText("● 搜索出错: " + e.getMessage());
+                });
             }
         });
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
-        lp.setMargins(0, 0, dp(6), 0);
-        row.addView(b, lp);
+    }
+
+    private void bindHost(String ip) {
+        host = ip;
+        api.host = ip;
+        prefs.edit().putString("host", ip).apply();
+        tvIpLabel.setText("IP " + host);
+        AudioInfoProbe.resetSession();
+        lastGoodQuality = null;
+        refreshNow();
+        refreshUnlockStatus();
+    }
+
+    private boolean pollStarted = false;
+    private void startPollingIfNeeded() {
+        if (!pollStarted) {
+            pollStarted = true;
+            startPolling();
+        }
     }
 
     // ================= 解锁工具页 =================
@@ -438,15 +586,13 @@ public class MainActivity extends Activity {
         card.addView(stTelnet);
         card.addView(stDlna);
         card.addView(stFw);
-
         col.addView(card, lpBottomMargin(12));
 
-        Button b1 = bigGreenBtn("阶段 1：解锁 Root Telnet\n自动下载固件 -> 打补丁 -> 刷入 17008");
+        Button b1 = bigBtn("阶段 1：解锁 Root Telnet\n自动下载固件 -> 打补丁 -> 刷入 17008", GREEN);
         b1.setOnClickListener(v -> confirmRunStage(1));
         col.addView(b1, lpBottomMargin(10));
 
-        Button b2 = bigGreenBtn("阶段 2：开启 QQ 音乐 QPlay / DLNA\n改端口 45678 + 修复空地址 bug + 写备用槽");
-        b2.setBackground(bg(Color.rgb(25, 118, 210), 14));
+        Button b2 = bigBtn("阶段 2：开启 QQ 音乐 QPlay / DLNA\n改端口 45678 + 修复空地址 bug + 写备用槽", BLUE);
         b2.setOnClickListener(v -> confirmRunStage(2));
         col.addView(b2, lpBottomMargin(10));
 
@@ -480,19 +626,13 @@ public class MainActivity extends Activity {
         unlockTab = wrapHolder;
     }
 
-    private LinearLayout.LayoutParams lpBottomMargin(int m) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
-        lp.setMargins(0, 0, 0, dp(m));
-        return lp;
-    }
-
-    private Button bigGreenBtn(String s) {
+    private Button bigBtn(String s, int color) {
         Button b = new Button(this);
         b.setText(s);
         b.setTextColor(Color.WHITE);
         b.setTextSize(13);
         b.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        b.setBackground(bg(GREEN, 14));
+        b.setBackground(bg(color, 14));
         b.setPadding(dp(12), dp(14), dp(12), dp(14));
         return b;
     }
@@ -513,16 +653,18 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void setPb(int p) {
-        ui.post(() -> pbUnlock.setProgress(p));
-    }
+    private void setPb(int p) { ui.post(() -> pbUnlock.setProgress(p)); }
 
     private void refreshUnlockStatus() {
+        if (host.isEmpty()) return;
         io.execute(() -> {
-            boolean t = probePort(host, 23);
-            boolean d = probePort(host, 45678);
+            boolean t = DeviceDiscovery.isOpen(host, 23);
+            boolean d = DeviceDiscovery.isOpen(host, 45678);
             String ver = "--";
-            try { ver = api.pollState().fwVersion; } catch (Exception ignored) {}
+            try {
+                SoundTouchApi.State s = api.pollState();
+                ver = s.fwVersion.isEmpty() ? "--" : s.fwVersion;
+            } catch (Exception ignored) {}
             final String fv = ver;
             ui.post(() -> {
                 stTelnet.setText("telnet 23 (Root): " + (t ? "✔ 已开启" : "✘ 未开启"));
@@ -535,6 +677,11 @@ public class MainActivity extends Activity {
     }
 
     private void confirmRunStage(int stage) {
+        if (host.isEmpty()) {
+            toast("请先搜索或输入音箱 IP");
+            autoDiscover(false);
+            return;
+        }
         new AlertDialog.Builder(this)
             .setTitle(stage == 1 ? "阶段 1：解锁 Root Telnet" : "阶段 2：开启 QQ 音乐 QPlay / DLNA")
             .setMessage("设备 IP：" + host + "\n\n刷机期间请保持音箱通电、手机连接同一 Wi-Fi 不要锁屏。" +
@@ -579,7 +726,7 @@ public class MainActivity extends Activity {
                     while ((n = in.read(b)) > 0) fos.write(b, 0, n);
                     fos.close(); in.close();
                     new java.io.File(getFilesDir(), "stage1_update.stu").delete();
-                    logUnlock("已导入本地 Update.stu（" + out.length() + " 字节）。阶段 1 下次执行将使用它。");
+                    logUnlock("已导入本地 Update.stu（" + out.length() + " 字节）。");
                 } catch (Exception e) {
                     logUnlock("导入失败：" + e.getMessage());
                 }
@@ -589,67 +736,109 @@ public class MainActivity extends Activity {
 
     // ================= 轮询与状态刷新 =================
 
-    private void runAsyncRefresh() {
-        io.execute(() -> {
-            try {
-                SoundTouchApi.State s = api.pollState();
-                applyState(s);
-            } catch (Exception ignored) {}
-        });
-    }
-
     private void startPolling() {
         Thread t = new Thread(() -> {
+            int ticks = 0;
             while (polling) {
-                try {
-                    SoundTouchApi.State s = api.pollState();
-                    applyState(s);
+                ticks++;
+                if (host != null && !host.isEmpty()) {
+                    // 保证任意时刻最多 1 个轮询任务在执行，绝不堆积
+                    if (pollBusy.compareAndSet(false, true)) {
+                        try {
+                            SoundTouchApi.State s = api.pollState();
+                            applyState(s);
+                            // 每 3 次轮询检查一次连接，如果持续掉线自动重新搜索
+                            if (!s.online) {
+                                offlineCount++;
+                                if (offlineCount >= 4 && !discovering) {
+                                    offlineCount = 0;
+                                    autoDiscover(true);
+                                }
+                            } else {
+                                offlineCount = 0;
+                            }
 
-                    // 音质（采样率/码率）探测
-                    final AudioInfoProbe.Quality q = probeQuality(s);
-                    if (q != null) {
-                        ui.post(() -> {
-                            if (q.sampleRate > 0) tvQuality.setText(q.summary());
-                            tvQualitySrc.setText("音频格式: " + (q.codec.isEmpty() ? "--" : q.codec) +
-                                "   来源: " + ("telnet".equals(q.source) ? "音箱解码器实测" : "estimate".equals(q.source) ? "估算" : "音频流头解析"));
-                        });
+                            // 音质探测（独立线程，避免阻塞状态轮询）
+                            if (qualityBusy.compareAndSet(false, true)) {
+                                final SoundTouchApi.State fs = s;
+                                io.execute(() -> {
+                                    try {
+                                        AudioInfoProbe.Quality q = probeQualitySafe(fs);
+                                        if (q != null) applyQuality(q);
+                                    } finally {
+                                        qualityBusy.set(false);
+                                    }
+                                });
+                            }
+                        } catch (Exception ignored) {
+                        } finally {
+                            pollBusy.set(false);
+                        }
                     }
-                    if (q == null) {
-                        ui.post(() -> {
-                            tvQuality.setText("音质: " + s.formatHint + " 流");
-                            tvQualitySrc.setText("提示：解锁 Root 后可显示精确 kHz/kbps");
-                        });
-                    }
-                } catch (Exception ignored) {}
-                try { Thread.sleep(3000); } catch (Exception ignored) {}
+                }
+                try { Thread.sleep(2200); } catch (Exception ignored) {}
             }
         });
         t.setDaemon(true);
+        pollStarted = true;
         t.start();
     }
 
-    private AudioInfoProbe.Quality probeQuality(SoundTouchApi.State s) {
-        lastQualityProbe++;
-        // 优先 root telnet 读取 APServer 解码器真实采样率与码率（每 12 秒查一次）
-        if (probePort(host, 23) && (lastQualityProbe <= 2 || lastQualityProbe % 4 == 0 || "PLAYING".equalsIgnoreCase(s.playStatus) || "BUFFERING".equalsIgnoreCase(s.playStatus))) {
+    private volatile int offlineCount = 0;
+
+    private void applyQuality(AudioInfoProbe.Quality q) {
+        if (q == null) return;
+        long now = System.currentTimeMillis();
+        ui.post(() -> {
+            String srcText;
+            if ("telnet".equals(q.source)) {
+                srcText = "来源: 音箱解码器实测 (Root telnet)" + (q.codec != null && !q.codec.isEmpty() ? "  ·  " + q.codec : "");
+            } else if ("stream".equals(q.source) || "mp3-parsed".equals(q.source)) {
+                srcText = "来源: 音频流文件头解析" + (q.codec != null && !q.codec.isEmpty() ? "  ·  " + q.codec : "");
+            } else if ("cache".equals(q.source) || "telnet-cache".equals(q.source) || "stream-cache".equals(q.source)) {
+                if (q.sampleRate <= 0) return;
+                srcText = "来源: 最近实测采样率" + (q.codec != null && !q.codec.isEmpty() ? "  ·  " + q.codec : "");
+            } else {
+                srcText = "来源: 自动检测";
+            }
+            if (q.sampleRate > 0) {
+                tvQuality.setText(q.summary());
+                tvQualitySrc.setText(srcText);
+                lastGoodQuality = q;
+                lastQualityChange = now;
+            }
+        });
+    }
+
+    private AudioInfoProbe.Quality probeQualitySafe(SoundTouchApi.State s) {
+        // 1. Root telnet 读 APServer 解码器实测采样率/码率（最准，QQ 音乐无缝更新）
+        if (AudioInfoProbe.hasTelnetHost(host)) {
+            AudioInfoProbe.Quality qt = AudioInfoProbe.probeTelnet(host);
+            if (qt != null && qt.sampleRate > 0) return qt;
+        } else if (DeviceDiscovery.isOpen(host, 23)) {
             AudioInfoProbe.Quality qt = AudioInfoProbe.probeTelnet(host);
             if (qt != null && qt.sampleRate > 0) return qt;
         }
-        // 其次用流 URL 解析文件头
-        if (s.uri != null && !s.uri.isEmpty() && (s.playStatus != null && !s.playStatus.contains("STOP") || s.playStatus == null)) {
+        // 2. 从 UPnP 当前流 URL 抓 MP3/FLAC 帧头解析
+        if (s.uri != null && !s.uri.isEmpty()) {
             AudioInfoProbe.Quality qs = AudioInfoProbe.probeStream(s.uri, s.formatHint);
             if (qs != null && qs.sampleRate > 0) return qs;
         }
-        // 缓存
-        return null;
+        return lastGoodQuality;
     }
 
     private void applyState(SoundTouchApi.State s) {
         ui.post(() -> {
+            if (!s.online) {
+                tvConn.setText("● 离线 (尝试重连中...)");
+                tvConn.setTextColor(AMBER);
+                return;
+            }
             tvHeaderName.setText(s.name.isEmpty() ? "Bose SoundTouch" : s.name);
+            tvIpLabel.setText("IP " + host);
             String srcLabel = SoundTouchApi.sourceLabel(s.source);
-            boolean playing = "PLAY_STATE".equals(s.playStatus) || "PLAYING".equals(s.playStatus);
-            tvConn.setText("● 已连接 " + host + "   " + srcLabel);
+            boolean playing = "PLAY_STATE".equals(s.playStatus) || "PLAYING".equals(s.playStatus) || "BUFFERING".equals(s.playStatus);
+            tvConn.setText("● 已连接   " + srcLabel);
             tvConn.setTextColor(GREEN);
 
             if (!"STANDBY".equals(s.source)) {
@@ -657,7 +846,7 @@ public class MainActivity extends Activity {
                 tvArtist.setText(s.artist == null || s.artist.isEmpty() ? srcLabel : s.artist);
             } else {
                 tvTrack.setText("待机中 Standby");
-                tvArtist.setText("点击 ▶ 唤醒音箱或选择音源");
+                tvArtist.setText("点【唤醒/待机】或【AirPlay 音源】或去 QQ 音乐投歌");
             }
             tvSource.setText("音源: " + srcLabel);
             tvPlayBtn.setText(playing ? "❚❚" : "▶");
@@ -669,17 +858,16 @@ public class MainActivity extends Activity {
                 tvBassLabel.setText("低音 Bass " + s.bass);
             }
 
-            if (!seekTouching && s.totalSec > 0) {
+            if (s.totalSec > 0) {
                 tvCurTime.setText(fmtTime(s.offsetSec));
                 tvTotTime.setText(fmtTime(s.totalSec));
                 sbProgress.setProgress((int) Math.min(1000, s.offsetSec * 1000 / s.totalSec));
-            } else if (s.totalSec == 0) {
-                tvCurTime.setText(s.location != null && !s.location.isEmpty() ? "LIVE / PUSH" : "--:--");
+            } else {
+                tvCurTime.setText(s.location != null && !s.location.isEmpty() ? "LIVE" : "--:--");
                 tvTotTime.setText("");
                 sbProgress.setProgress(0);
             }
 
-            // 封面加载
             String art = s.artUrl;
             if (art != null && art.startsWith("http") && !art.equals(loadedArtUrl)) {
                 loadArt(art);
@@ -699,18 +887,9 @@ public class MainActivity extends Activity {
                 Bitmap b = BitmapFactory.decodeStream(in);
                 in.close();
                 if (b != null) {
-                    curArtBitmap = b;
                     ui.post(() -> ivArt.setImageBitmap(b));
                 }
             } catch (Exception ignored) {}
-        });
-    }
-
-    private void runKey(String key) {
-        io.execute(() -> {
-            api.key(key);
-            try { Thread.sleep(400); } catch (Exception ignored) {}
-            runAsyncRefresh();
         });
     }
 
@@ -720,37 +899,24 @@ public class MainActivity extends Activity {
         box.setPadding(dp(20), dp(10), dp(20), 0);
         final EditText et = new EditText(this);
         et.setInputType(InputType.TYPE_TEXT_VARIATION_URI);
+        et.setHint("如 192.168.1.88");
         et.setText(host);
         et.setTextSize(16);
         box.addView(et);
 
         new AlertDialog.Builder(this)
-            .setTitle("音箱 IP 设置")
+            .setTitle("音箱 IP（通常自动搜索即可）")
             .setView(box)
-            .setPositiveButton("保存", (d, w) -> {
+            .setPositiveButton("保存并连接", (d, w) -> {
                 String v = et.getText().toString().trim();
                 if (!v.isEmpty()) {
-                    host = v;
-                    api.host = v;
-                    prefs.edit().putString("host", host).apply();
-                    rescanSpeaker();
+                    bindHost(v);
+                    startPollingIfNeeded();
                 }
             })
-            .setNeutralButton("自动搜索", (d, w) -> { rescanSpeaker(); })
+            .setNeutralButton("自动搜索", (d, w) -> autoDiscover(false))
             .setNegativeButton("取消", null)
             .show();
-    }
-
-    private void rescanSpeaker() {
-        io.execute(() -> {
-            runAsyncRefresh();
-            refreshUnlockStatus();
-        });
-    }
-
-    private static boolean probePort(String h, int p) {
-        try { java.net.Socket s = new java.net.Socket(); s.connect(new java.net.InetSocketAddress(h, p), 1200); s.close(); return true; }
-        catch (Exception e) { return false; }
     }
 
     @Override
