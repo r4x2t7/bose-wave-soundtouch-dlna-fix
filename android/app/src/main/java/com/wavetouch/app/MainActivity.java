@@ -56,9 +56,12 @@ public class MainActivity extends Activity {
     private String loadedArtUrl = "";
 
     // 控件
-    private LinearLayout root, content, unlockTab;
-    private View playTabView;
-    private TextView tvHeaderName, tvConn, tvIpLabel, tabPlayBtn, tabUnlockBtn;
+    private LinearLayout root, content, unlockTab, detailTabContent;
+    private View playTabView, detailTabView;
+    private TextView tvHeaderName, tvConn, tvIpLabel, tabPlayBtn, tabUnlockBtn, tabDetailBtn;
+    private TextView tvStreamUrl, detailStatusTv;
+    private boolean detailLoading = false;
+    private boolean detailAutoLoaded = false;
     private ImageView ivArt;
     private TextView tvTrack, tvArtist, tvSource, tvQuality, tvQualitySrc, tvCurTime, tvTotTime, tvPlayBtn, tvMute, tvVolLabel, tvBassLabel, toastLabel;
     private SeekBar sbProgress, sbVolume, sbBass;
@@ -125,6 +128,7 @@ public class MainActivity extends Activity {
 
         buildPlayTab();
         buildUnlockTab();
+        buildDetailTab();
         showTab(0);
 
         if (host.isEmpty()) {
@@ -181,8 +185,10 @@ public class MainActivity extends Activity {
 
         tabPlayBtn = makeTab("正在播放", true, () -> showTab(0));
         tabUnlockBtn = makeTab("QPlay 解锁工具", false, () -> showTab(1));
+        tabDetailBtn = makeTab("参数与设置", false, () -> showTab(2));
         tabs.addView(tabPlayBtn, lpWeight(1));
         tabs.addView(tabUnlockBtn, lpWeight(1));
+        tabs.addView(tabDetailBtn, lpWeight(1));
         root.addView(tabs);
     }
 
@@ -193,7 +199,7 @@ public class MainActivity extends Activity {
     }
 
     private TextView makeTab(String s, boolean on, Runnable r) {
-        TextView t = tv(s, 14, on ? Color.BLACK : TEXT, Typeface.BOLD);
+        TextView t = tv(s, 13, on ? Color.BLACK : TEXT, Typeface.BOLD);
         t.setGravity(Gravity.CENTER);
         t.setBackground(bg(on ? GREEN : CARD, 21));
         t.setOnClickListener(v -> r.run());
@@ -202,19 +208,24 @@ public class MainActivity extends Activity {
 
     private void showTab(int idx) {
         content.removeAllViews();
+        tabPlayBtn.setBackground(bg(idx == 0 ? GREEN : CARD, 21));
+        tabPlayBtn.setTextColor(idx == 0 ? Color.BLACK : TEXT);
+        tabUnlockBtn.setBackground(bg(idx == 1 ? GREEN : CARD, 21));
+        tabUnlockBtn.setTextColor(idx == 1 ? Color.BLACK : TEXT);
+        tabDetailBtn.setBackground(bg(idx == 2 ? GREEN : CARD, 21));
+        tabDetailBtn.setTextColor(idx == 2 ? Color.BLACK : TEXT);
+
         if (idx == 0) {
             content.addView(playTabView, new LinearLayout.LayoutParams(-1, -1));
-            tabPlayBtn.setBackground(bg(GREEN, 21));
-            tabPlayBtn.setTextColor(Color.BLACK);
-            tabUnlockBtn.setBackground(bg(CARD, 21));
-            tabUnlockBtn.setTextColor(TEXT);
-        } else {
+        } else if (idx == 1) {
             content.addView(unlockTab, new LinearLayout.LayoutParams(-1, -1));
-            tabUnlockBtn.setBackground(bg(GREEN, 21));
-            tabUnlockBtn.setTextColor(Color.BLACK);
-            tabPlayBtn.setBackground(bg(CARD, 21));
-            tabPlayBtn.setTextColor(TEXT);
             refreshUnlockStatus();
+        } else {
+            content.addView(detailTabView, new LinearLayout.LayoutParams(-1, -1));
+            if (!detailAutoLoaded) {
+                detailAutoLoaded = true;
+                loadDeviceDetails();
+            }
         }
     }
 
@@ -260,6 +271,22 @@ public class MainActivity extends Activity {
         tvQualitySrc = tv("音质: 实时检测中", 11, SUB, Typeface.NORMAL);
         tvQualitySrc.setPadding(0, dp(5), 0, dp(4));
         playTab.addView(tvQualitySrc);
+
+        // 当前播放流地址（可长按复制）
+        tvStreamUrl = tv("", 11, Color.rgb(110, 190, 140), Typeface.NORMAL);
+        tvStreamUrl.setPadding(0, dp(2), 0, dp(4));
+        tvStreamUrl.setSingleLine(true);
+        tvStreamUrl.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        tvStreamUrl.setOnLongClickListener(v -> {
+            CharSequence u = tvStreamUrl.getText();
+            if (u != null && u.length() > 0) {
+                android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("stream_url", u.toString().replace("当前流: ", "")));
+                toast("已复制当前音频流地址");
+            }
+            return true;
+        });
+        playTab.addView(tvStreamUrl);
 
         // 进度条
         LinearLayout timeRow = new LinearLayout(this);
@@ -849,6 +876,11 @@ public class MainActivity extends Activity {
                 tvArtist.setText("点【唤醒/待机】或【AirPlay 音源】或去 QQ 音乐投歌");
             }
             tvSource.setText("音源: " + srcLabel);
+            if (s.uri != null && !s.uri.isEmpty()) {
+                tvStreamUrl.setText("当前流: " + s.uri + "  （长按复制）");
+            } else {
+                tvStreamUrl.setText("");
+            }
             tvPlayBtn.setText(playing ? "❚❚" : "▶");
 
             if (!muteBusy) {
@@ -917,6 +949,219 @@ public class MainActivity extends Activity {
             .setNeutralButton("自动搜索", (d, w) -> autoDiscover(false))
             .setNegativeButton("取消", null)
             .show();
+    }
+
+    // ================= 第三个标签页：全部有用参数与设置 =================
+
+    private void buildDetailTab() {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(dp(18), dp(6), dp(18), dp(24));
+
+        // 顶部刷新按钮与状态
+        LinearLayout topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        detailStatusTv = tv("参数加载中...", 12, SUB, Typeface.BOLD);
+        topBar.addView(detailStatusTv, new LinearLayout.LayoutParams(0, -2, 1f));
+        Button bRefresh = smallBtn("刷新全部参数", GREEN);
+        bRefresh.setTextColor(Color.BLACK);
+        bRefresh.setOnClickListener(v -> loadDeviceDetails());
+        topBar.addView(bRefresh);
+        col.addView(topBar, lpBottomMargin(10));
+
+        // 参数表格容器（动态填充）
+        detailTabContent = new LinearLayout(this);
+        detailTabContent.setOrientation(LinearLayout.VERTICAL);
+        col.addView(detailTabContent);
+
+        // 实用设置区
+        TextView setTitle = tv("实用设置与维护", 14, TEXT, Typeface.BOLD);
+        setTitle.setPadding(0, dp(14), 0, dp(8));
+        col.addView(setTitle);
+
+        // 1. 音箱改名
+        LinearLayout renameRow = new LinearLayout(this);
+        renameRow.setOrientation(LinearLayout.HORIZONTAL);
+        renameRow.setPadding(0, dp(4), 0, dp(8));
+        Button bRename = makeOutlineBtn("给音箱改名（同步到 QQ 音乐/AirPlay）");
+        bRename.setOnClickListener(v -> showRenameDialog());
+        renameRow.addView(bRename, new LinearLayout.LayoutParams(-1, -2));
+        col.addView(renameRow);
+
+        // 2. 屏幕语言设置
+        LinearLayout langRow = new LinearLayout(this);
+        langRow.setOrientation(LinearLayout.HORIZONTAL);
+        String[] langBtns = {"简体中文", "English", "繁体中文"};
+        String[] langCodes = {"10", "3", "11"};
+        for (int i = 0; i < langBtns.length; i++) {
+            final String lc = langCodes[i];
+            Button b = smallBtn(langBtns[i], CARD2);
+            b.setOnClickListener(v -> setLanguage(lc));
+            langRow.addView(b, lpWeight(1));
+        }
+        col.addView(langRow, lpBottomMargin(10));
+
+        // 3. 网络诊断
+        LinearLayout diagRow = new LinearLayout(this);
+        diagRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button bNetDiag = smallBtn("一键网络自检（IP/DNS/外网/云端）", BLUE);
+        bNetDiag.setTextColor(Color.WHITE);
+        bNetDiag.setOnClickListener(v -> runNetDiag());
+        diagRow.addView(bNetDiag, new LinearLayout.LayoutParams(-1, -2));
+        col.addView(diagRow, lpBottomMargin(10));
+
+        // 4. 连播与消噪守护管理
+        TextView guardTitle = tv("QPlay 连播与 AUX 消噪守护（需 Root）", 13, SUB, Typeface.BOLD);
+        guardTitle.setPadding(0, dp(6), 0, dp(6));
+        col.addView(guardTitle);
+        LinearLayout gRow = new LinearLayout(this);
+        gRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button bInstallGuard = smallBtn("安装/修复并开启守护", GREEN);
+        bInstallGuard.setTextColor(Color.BLACK);
+        bInstallGuard.setOnClickListener(v -> manageGuard("install"));
+        Button bStopGuard = smallBtn("停止守护", CARD2);
+        bStopGuard.setOnClickListener(v -> manageGuard("stop"));
+        gRow.addView(bInstallGuard, lpWeight(2));
+        gRow.addView(bStopGuard, lpWeight(1));
+        col.addView(gRow, lpBottomMargin(12));
+
+        // 输出信息框
+        TextView infoTitle = tv("诊断与操作结果", 12, SUB, Typeface.NORMAL);
+        col.addView(infoTitle);
+        resultBox = tv("点击上方按钮查看结果。\n提示：没有 Root Telnet 时也能看到固件版本、序列号、MAC、语言、音源等参数；Root 后可看到 Wi-Fi SSID/信号强度/网关/DNS/CPU/内存等全部参数。", 12, Color.rgb(190, 220, 200), Typeface.NORMAL);
+        resultBox.setBackground(bg(Color.rgb(14, 22, 18), 12));
+        resultBox.setPadding(dp(12), dp(12), dp(12), dp(12));
+        resultBox.setTextIsSelectable(true);
+        col.addView(resultBox);
+
+        ScrollView sv = new ScrollView(this);
+        sv.setFillViewport(true);
+        sv.addView(col, new ScrollView.LayoutParams(-1, -2));
+        detailTabView = sv;
+    }
+
+    private TextView resultBox;
+
+    private void loadDeviceDetails() {
+        if (detailLoading) return;
+        if (host == null || host.isEmpty()) {
+            detailStatusTv.setText("请先连接音箱（点右上角【自动搜索】）");
+            return;
+        }
+        detailLoading = true;
+        detailStatusTv.setText("正在读取参数（约 5 秒）...");
+        detailStatusTv.setTextColor(AMBER);
+
+        io.execute(() -> {
+            final DeviceInfoProbe.Info in = DeviceInfoProbe.readBasic(host);
+            DeviceInfoProbe.fillRootDetails(in, host);
+            ui.post(() -> {
+                detailLoading = false;
+                detailStatusTv.setText("已更新（无需 Root 的项直接来自 8090）");
+                detailStatusTv.setTextColor(GREEN);
+                renderDetailRows(in);
+            });
+        });
+    }
+
+    private void renderDetailRows(DeviceInfoProbe.Info in) {
+        detailTabContent.removeAllViews();
+        java.util.List<String[]> rows = in.rows(in.telnetOpen);
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(bg(CARD, 14));
+        card.setPadding(dp(14), dp(6), dp(14), dp(6));
+
+        for (int i = 0; i < rows.size(); i++) {
+            String[] kv = rows.get(i);
+            if (kv[1] == null || kv[1].isEmpty()) continue;
+            LinearLayout r = new LinearLayout(this);
+            r.setOrientation(LinearLayout.HORIZONTAL);
+            r.setPadding(0, dp(9), 0, dp(9));
+            if (i % 2 == 0) r.setBackgroundColor(Color.rgb(34, 34, 34));
+
+            TextView k = tv(kv[0], 12, SUB, Typeface.NORMAL);
+            k.setPadding(dp(6), 0, dp(6), 0);
+            TextView v = tv(kv[1], 12, TEXT, Typeface.BOLD);
+            v.setGravity(Gravity.RIGHT);
+            v.setTextIsSelectable(true);
+            v.setPadding(dp(6), 0, dp(6), 0);
+
+            r.addView(k, new LinearLayout.LayoutParams(0, -2, 0.42f));
+            r.addView(v, new LinearLayout.LayoutParams(0, -2, 0.58f));
+            card.addView(r);
+        }
+        detailTabContent.addView(card);
+    }
+
+    private void showRenameDialog() {
+        LinearLayout box = new LinearLayout(this);
+        box.setPadding(dp(20), dp(10), dp(20), 0);
+        final EditText et = new EditText(this);
+        et.setHint("新音箱名称（如 客厅音箱）");
+        et.setText(host != null ? "" : "");
+        box.addView(et);
+
+        new AlertDialog.Builder(this)
+            .setTitle("修改音箱显示名称")
+            .setMessage("修改后 QQ 音乐投放列表、AirPlay 列表里显示的名字会同步更新。")
+            .setView(box)
+            .setPositiveButton("确认修改", (d, w) -> {
+                String newName = et.getText().toString().trim();
+                if (newName.isEmpty()) return;
+                io.execute(() -> {
+                    String res = DeviceInfoProbe.httpPostXml(host, 8090, "/name", "<name>" + escapeXml(newName) + "</name>", 3500);
+                    ui.post(() -> {
+                        resultBox.setText("改名返回：" + (res.startsWith("200") ? "成功 ✔" : res));
+                        if (res.startsWith("200")) loadDeviceDetails();
+                    });
+                });
+            })
+            .setNegativeButton("取消", null)
+            .show();
+    }
+
+    private static String escapeXml(String s) {
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+    }
+
+    private void setLanguage(String code) {
+        toast("正在切换屏幕语言...");
+        io.execute(() -> {
+            String res = DeviceInfoProbe.httpPostXml(host, 8090, "/language", "<sysLanguage>" + code + "</sysLanguage>", 3500);
+            ui.post(() -> {
+                resultBox.setText("设置语言 (" + code + ") 结果：\n" + (res.startsWith("200") ? "已生效 ✔" : res));
+                loadDeviceDetails();
+            });
+        });
+    }
+
+    private void runNetDiag() {
+        if (!DeviceInfoProbe.open(host, 23, 1000)) {
+            resultBox.setText("网络自检需要 Root Telnet 支持（当前 23 端口未开启）。");
+            return;
+        }
+        toast("正在让音箱自检网络，约 5 秒...");
+        resultBox.setText("正在测试 IP 获取、DNS 解析、外网 Ping、云端连接...");
+        io.execute(() -> {
+            String r = DeviceInfoProbe.netAnalysis(host);
+            ui.post(() -> resultBox.setText("【音箱网络自检结果】\n" + r));
+        });
+    }
+
+    private void manageGuard(String action) {
+        if (!DeviceInfoProbe.open(host, 23, 1000)) {
+            resultBox.setText("该功能需要 Root Telnet（请先在【QPlay 解锁工具】执行阶段 1 和 2）。");
+            return;
+        }
+        resultBox.setText("正在执行操作...");
+        io.execute(() -> {
+            String r = DeviceInfoProbe.manageDaemon(this, host, action);
+            ui.post(() -> {
+                resultBox.setText(r);
+                loadDeviceDetails();
+            });
+        });
     }
 
     @Override
