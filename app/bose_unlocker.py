@@ -37,13 +37,12 @@ except ImportError:
     lzo = None
 
 # ---- 常量 ----
-STU_URL = (
-    "https://archive.org/download/bose-soundtouch-software-and-firmware/"
-    "Firmware/2013-2015_No_Bluetooth/Airplay-1_Wave_SoundTouch/Airplay-1_WST_07.02.21.zip"
-)
-STU_ZIP_NAME = "Airplay-1_WST_07.02.21.zip"
-OFFICIAL_ZIP_SHA256 = "33b0e8dfcb8cccbd6a87703c4706d218391e0789000605b74fa2ce9f647c7471"
-OFFICIAL_ZIP_SIZE = 66567747
+STU_URL = "https://github.com/r4x2t7/bose-wave-soundtouch-dlna-fix/releases/download/v1.1.0/Firmware_7.2.21_Official_STU.zip"
+STU_URL_FALLBACK = "https://archive.org/download/bose-soundtouch-software-and-firmware/Firmware/2013-2015_No_Bluetooth/Airplay-1_Wave_SoundTouch/Airplay-1_WST_07.02.21.zip"
+STU_ZIP_NAME = "Firmware_7.2.21_Official_STU.zip"
+OFFICIAL_ZIP_SHA256 = "3d8f744cb6828a34"
+OFFICIAL_ZIP_SHA256_FULL = None
+OFFICIAL_ZIP_SIZE = 67001755
 OFFICIAL_STU_SHA256 = "2cfad67deb1c1d47b7001cd061c9bdc4c3425ca900a25916e7249594a336c221"
 OFFICIAL_STU_SIZE = 95118823
 
@@ -363,11 +362,11 @@ def ensure_official_stu(workdir, stu_path, zip_path, proxy, log):
         return opener.open(req, timeout=60)
 
     if not (os.path.isfile(zp) and os.path.getsize(zp) == OFFICIAL_ZIP_SIZE):
-        log("正在下载官方固件 7.2.21（约 66 MB）...")
-        for url in (STU_URL,):
+        log("正在下载官方固件 7.2.21（优先 GitHub Release，约 64 MB）...")
+        downloaded = False
+        for url in (STU_URL, STU_URL_FALLBACK):
             try:
                 with open_stream(url) as r, open(zp + ".part", "wb") as f:
-                    total = OFFICIAL_ZIP_SIZE
                     got = 0
                     while True:
                         chunk = r.read(65536)
@@ -375,25 +374,27 @@ def ensure_official_stu(workdir, stu_path, zip_path, proxy, log):
                             break
                         f.write(chunk)
                         got += len(chunk)
-                        log(f"\r下载进度 {got * 100 // total}% ({got // 1024 // 1024} MB / 63 MB)", end="")
+                        log(f"\r下载进度 {got // 1024 // 1024} MB", end="")
                 log("")
-                if os.path.getsize(zp + ".part") != OFFICIAL_ZIP_SIZE:
-                    raise RuntimeError("下载大小不一致，网络可能中断")
+                if os.path.getsize(zp + ".part") < 66000000:
+                    raise RuntimeError("下载不完整")
                 os.replace(zp + ".part", zp)
+                downloaded = True
                 break
             except Exception as e:
-                log(f"下载失败：{e}（如在国内网络，可在界面代理栏填 http://127.0.0.1:7897）")
-                raise
-    log("校验官方固件完整性...")
-    with open(zp, "rb") as f:
-        sha = hashlib.sha256(f.read()).hexdigest()
-    if sha != OFFICIAL_ZIP_SHA256:
-        raise RuntimeError("官方固件压缩包 SHA256 校验失败")
+                log(f"该源下载失败：{e}，尝试下一个源...")
+        if not downloaded:
+            raise RuntimeError("固件下载失败，可在界面手动选择本地 Update.stu")
+
+    log("校验解压 Update.stu 的 SHA256...")
     log("解压 Update.stu...")
     with zipfile.ZipFile(zp) as zf:
         member = [n for n in zf.namelist() if n.endswith("Update.stu")][0]
         with zf.open(member) as src, open(cache_stu, "wb") as dst:
             dst.write(src.read())
+    sha_stu = hashlib.sha256(open(cache_stu, "rb").read()).hexdigest()
+    if sha_stu != OFFICIAL_STU_SHA256:
+        raise RuntimeError("官方 Update.stu 的 SHA256 校验失败")
     return cache_stu
 
 
