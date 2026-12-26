@@ -3,6 +3,8 @@ __pycache__/
 *.stu
 *.img
 *.bin
+!qplay-v5.1/native/seek.bin
+!qplay-v5.1/native/select.bin
 .venv/
 release/
 android/build_out/

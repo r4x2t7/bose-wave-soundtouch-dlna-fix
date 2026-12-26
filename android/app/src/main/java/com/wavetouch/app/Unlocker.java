@@ -329,6 +329,12 @@ public class Unlocker {
             // 附加：写入 UpnpSource v4（10s SetURI 超时 + 超时也返回 200 不报 501，防 QQ 音乐报“设备断开”）
             // 以及 QPlay 自动连播 / AUX 空源消噪守护脚本
             try {
+                // 如果这台设备已经装了 Mac 端 QPlay v5.1（进度条跳转 + 长地址下一曲修复），
+                // 绝对不能再把旧版 v4 守护/组件写进去，否则会覆盖降级。
+                String v51chk = telnetCmdTimeout(host, "test -s /mnt/nv/qplay51/wave-bridge && echo HAS_V51 || echo NO_V51", 15);
+                if (v51chk != null && v51chk.contains("HAS_V51")) {
+                    cb.log("检测到本机已安装 QPlay v5.1，跳过旧版 v4 附加组件写入，保留 v5.1。");
+                } else {
                 cb.log("附加写入 QPlay 连播优化组件与消噪守护...");
                 cb.progress(88);
                 // 1) 下载到音箱 /mnt/nv（保证会话不断）
@@ -351,6 +357,7 @@ public class Unlocker {
                 String rAdd = telnetCmdTimeout(host, upCmd, 90);
                 if (rAdd.contains("ADDON_OK")) cb.log("连播优化组件与消噪守护安装完成。");
                 else cb.log("提示：附加组件安装返回：" + rAdd.substring(0, Math.min(80, rAdd.length())));
+                }
             } catch (Exception e) {
                 cb.log("附加组件安装跳过（不影响基础 QPlay 功能）：" + e.getMessage());
             }

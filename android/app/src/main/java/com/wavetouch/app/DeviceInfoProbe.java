@@ -50,6 +50,8 @@ public class DeviceInfoProbe {
         public boolean telnetOpen = false;
         public boolean upnpOpen = false;
         public boolean daemonRunning = false;
+        public boolean v51Installed = false;
+        public boolean v51Active = false;
         public String airplayDelayMs = "";
         public String dspPlaystate = "";
         public String dspUrlHost = "";
@@ -82,7 +84,11 @@ public class DeviceInfoProbe {
             // 3. 系统与运行状态
             r.add(new String[]{"Root Telnet (23)", telnetOpen ? "已开启" : "未开启"});
             r.add(new String[]{"UPnP QPlay (45678)", upnpOpen ? "已开启" : "未开启"});
-            r.add(new String[]{"连播与消噪守护", daemonRunning ? "运行中" : "未运行（可在下方开启）"});
+            if (v51Installed) {
+                r.add(new String[]{"QPlay 修复版本", "v5.1（进度条跳转 + 长地址下一曲修复）" + (v51Active ? " 运行中" : " 已安装未激活")});
+            } else {
+                r.add(new String[]{"连播与消噪守护", daemonRunning ? "运行中（v4 旧版）" : "未运行（可在下方开启）"});
+            }
             if (!cpuFreqMhz.isEmpty()) r.add(new String[]{"CPU 当前/最高频率", cpuFreqMhz});
             if (!loadAvg.isEmpty()) r.add(new String[]{"系统负载 (1/5/15 分钟)", loadAvg});
             if (memTotalKb > 0) {
@@ -211,6 +217,9 @@ public class DeviceInfoProbe {
             "cat /proc/loadavg; " +
             "route -n | head -5; cat /etc/resolv.conf | grep nameserver; " +
             "ps | grep qplay_fix_daemo | grep -v grep | head -1; " +
+            "test -s /mnt/nv/qplay51/wave-bridge && echo V51_INSTALLED=yes || echo V51_INSTALLED=no; " +
+            "test -s /tmp/qplay_fix/native.ok && echo V51_NATIVE=yes || echo V51_NATIVE=no; " +
+            "pidof wave-bridge >/dev/null 2>&1 && echo V51_BRIDGE=up || echo V51_BRIDGE=down; " +
             "echo '===DSP_STATE==='; echo 'audiopath playstate' | busybox nc -w 2 127.0.0.1 17000; " +
             "echo '===DSP_URL==='; echo 'audiopath geturl' | busybox nc -w 2 127.0.0.1 17000; " +
             "echo '===MARK_END==='\n";
@@ -283,6 +292,8 @@ public class DeviceInfoProbe {
         if (lm.find()) in.loadAvg = lm.group(1);
 
         in.daemonRunning = sysPart.contains("qplay_fix_daemo");
+        in.v51Installed = sysPart.contains("V51_INSTALLED=yes");
+        in.v51Active = in.v51Installed && sysPart.contains("V51_NATIVE=yes") && sysPart.contains("V51_BRIDGE=up");
 
         // 解析音频引擎状态与当前流地址（来自 telnet 命令标准输出，不走 syslog）
         String dspSt = firstMatch(out, "===DSP_STATE===\\s*([\\s\\S]*?)===DSP_URL===");
@@ -472,6 +483,14 @@ public class DeviceInfoProbe {
 
     /** 安装（从 APK assets 写入）并启动连播/消噪守护，并设置开机自启；若已安装则重启守护 */
     public static String manageDaemon(android.content.Context ctx, String host, String action) {
+        // 安全保护：Mac 端修复的 QPlay v5.1（进度条跳转 + 长地址下一曲修复）复用了同一个守护脚本路径
+        // /mnt/nv/qplay_fix_daemon.sh，旧版 APP 若继续写入 v4 脚本会把 v5.1 覆盖降级。这里先检测 v5.1。
+        String probe = runTelnetScript(host, "test -s /mnt/nv/qplay51/wave-bridge && echo V51_PRESENT || echo V51_ABSENT\n");
+        if (probe != null && probe.contains("V51_PRESENT")) {
+            return "检测到本机已安装 QPlay v5.1（进度条跳转 + 长地址下一曲修复 + 连播守护）。\n" +
+                   "为避免把 v5.1 覆盖回 v4，旧版守护的「安装/修复」与「停止」按钮已自动禁用。\n" +
+                   "v5.1 由 /mnt/nv/qplay_fix_daemon.sh 开机自动拉起，可用仓库 qplay-v5.1/ 目录下的 wave.py status/install/restore 管理。";
+        }
         StringBuilder script = new StringBuilder();
         if ("stop".equals(action)) {
             script.append("pkill -f qplay_fix_daemon.sh 2>/dev/null || kill $(cat /tmp/qplay_fix/daemon.pid 2>/dev/null) 2>/dev/null; rm -f /tmp/qplay_fix/daemon.pid; echo __DAEMON_STOPPED__\n");

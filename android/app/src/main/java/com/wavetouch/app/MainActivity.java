@@ -1011,15 +1011,15 @@ public class MainActivity extends Activity {
         col.addView(diagRow, lpBottomMargin(10));
 
         // 4. 连播与消噪守护管理
-        TextView guardTitle = tv("QPlay 连播与 AUX 消噪守护（需 Root）", 13, SUB, Typeface.BOLD);
+        TextView guardTitle = tv("QPlay 旧版 v4 守护（仅未安装 v5.1 的设备；v5.1 设备会自动保护不覆盖）", 12, SUB, Typeface.BOLD);
         guardTitle.setPadding(0, dp(6), 0, dp(6));
         col.addView(guardTitle);
         LinearLayout gRow = new LinearLayout(this);
         gRow.setOrientation(LinearLayout.HORIZONTAL);
-        Button bInstallGuard = smallBtn("安装/修复并开启守护", GREEN);
+        Button bInstallGuard = smallBtn("安装旧版 v4 守护", GREEN);
         bInstallGuard.setTextColor(Color.BLACK);
         bInstallGuard.setOnClickListener(v -> manageGuard("install"));
-        Button bStopGuard = smallBtn("停止守护", CARD2);
+        Button bStopGuard = smallBtn("停止旧版守护", CARD2);
         bStopGuard.setOnClickListener(v -> manageGuard("stop"));
         gRow.addView(bInstallGuard, lpWeight(2));
         gRow.addView(bStopGuard, lpWeight(1));

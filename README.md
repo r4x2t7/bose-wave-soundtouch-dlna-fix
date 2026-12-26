@@ -5,6 +5,12 @@
 
 ![音箱实物](docs/speaker.jpg)
 
+> **QPlay v5.1 合并版（2026-12-26，Mac 端修复，当前推荐）**：已合并 Mac 端在真机上验证通过的 `QPlay v5.1`（源码与安装包见仓库 [`qplay-v5.1/`](qplay-v5.1/)，Release 资产 `Bose_QPlay_v5.1.zip`）：
+> - **进度条拖动真正生效**：原厂 `HandleAvtSeek_` 是空函数（返回成功但没把目标位置传给播放器）。v5.1 通过 `UpnpSource` 的独立副本（仅在内存中临时 bind mount，不改系统分区、不改原文件）把 `REL_TIME/ABS_TIME` 换算成 MP3 字节偏移并让 APServer 以 HTTP Range 从新位置重新拉流；暂停时拖动保持暂停，继续播放才从新位置出声。已用真实 320kbps CBR MP3 在真机上验证（拖到 2:36/3:07/3:17 分别实际读取 6,240,000 / 7,480,000 / 7,880,000 字节）。
+> - **下一曲不再断开**：根因是 QQ 音乐下发的 URL 为 256/257 字节长地址时，原厂 `GetMediaInfo` 的 `CurrentURI` 可能还指向上一首，手机轮询发现后立即取消投播订阅。v5.1 的 Go 守护 `wave-bridge`（监听 18093，通过 iptables DNAT 接管 45678）实时校正 `CurrentURI`/`TrackURI` 并支持预排 `NextURI` 曲终衔接。真机实测同一连接内手动连切 4 次、连续两次自然播完都自动进入下一首。
+> - **新守护更克制**：不再根据 AUX 状态自动按电源键，也不改写用户选择的音源；旧守护中这两项行为停用。修复程序不转发音乐，音频仍由 Bose 自己读取。
+> - **⚠️ 重要**：v5.1 复用了 `/mnt/nv/qplay_fix_daemon.sh` 这个路径，旧版 WaveTouch v1.3.0 的「安装/修复并开启守护」或旧版 `QPlay_Gapless_AntiNoise_Patch.zip` 会把它覆盖回 v4。**v1.4.0 版 APP 已加入检测保护**：发现 v5.1 后自动禁用旧版守护的安装/停止，只读显示 v5.1 状态；阶段 2 也不会覆盖 v5.1。管理 v5.1 请用 `qplay-v5.1/wave.py status|install|restore`。
+>
 > **v1.3.0 全参数挖掘版（2026-12）**：新增第三个标签页「**参数与设置**」，把音箱底层真正有用的参数全部挖出并可视化，无意义/空值字段一律不加：
 > - **Wi-Fi 实况（BCO 无线芯片级）**：当前连接的 SSID、信号强度等级（Excellent / Good / Marginal / Weak 分档）、加密方式（AES/WPA2）、DHCP 状态、子网掩码、网关 IP、DNS 服务器、网络连接类型。
 > - **硬件与固件档案**：主控 SCM 固件完整版本、功放板固件版本（SpeakerPackage `04.01.00`）、无线模块固件版本（SMSC/BCO）、机身序列号（`K416...`）、产品序列号、双 MAC（主控 + 无线模块）。
@@ -33,7 +39,8 @@
 | `Firmware_7.2.21_Official_STU.zip` | 官方原版 7.2.21 `Update.stu`（压缩后约 64 MB，SHA256 已核验，省去 archive.org 直连困难）。 |
 | `Stage1_Root_Telnet_Update.zip` | **第一阶段固件**：预打好 telnet 补丁的 `Update_telnet.stu`，可直接上传 `17008` 开启 Root Telnet。 |
 | `Stage2_AllInOne_UBI_Image.zip` | **第二阶段固件**：三合一补丁 `ubi_patched.img`（telnet + 45678 + Select URL 修复），用于 root 下写 A/B 备用槽。 |
-| **`QPlay_Gapless_AntiNoise_Patch.zip`** | **v1.2.0 连播与消噪增量补丁**：已开启 Root Telnet 的用户免刷机直接升级（修 QPlay 播完断开 + 消除 AUX 空源齿轮噪声 + 自动连播守护）。 |
+| **`QPlay_Gapless_AntiNoise_Patch.zip`** | **v1.2.0 连播与消噪增量补丁（旧版）**：仅用于还没装 v5.1 且已开启 Root Telnet 的设备；**已装 v5.1 的设备不要再运行它，会覆盖回 v4**。 |
+| **`Bose_QPlay_v5.1.zip`** | **v5.1 真机验证修复包（推荐）**：进度条拖动跳转 + 256/257 字节长地址下一曲修复 + 新连播守护；内含 Go 源码 `bridge/`、汇编补丁 `native/`、`wave.py` 维护工具、安装/回退脚本与验证记录。仅适配这台 7.2.21 原 v4 环境的 Wave SoundTouch。 |
 
 > 本仓库 Git 源码目录里**不包含任何 Bose 原厂固件二进制**，所有固件二进制均发布在 GitHub Releases 的 Assets 中。
 

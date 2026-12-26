@@ -74,6 +74,15 @@ python scripts/bose_tool.py info --host <音箱IP>
 
    要求：`45678 OPEN`、23/8090 OPEN；若 APserver 40013 没在监听则不要继续播放，检查 `ps | grep APServer`。
 
+## 2.5 QPlay v5.1（2026-12-26 Mac 端真机验证，当前推荐）
+
+- 源码与安装包在仓库 `qplay-v5.1/`（Release 资产 `Bose_QPlay_v5.1.zip`）。仅适配这台 7.2.21、已打原 v4 补丁、设备 ID `000C8ADBE1B2` 的 Wave SoundTouch。
+- **进度条拖动**：原厂 `HandleAvtSeek_` 是空实现；v5.1 的 Go 守护 `wave-bridge`（监听 18093，iptables DNAT 接管 45678）在 `SetAVTransportURI` 前把 `REL_TIME/ABS_TIME` 换算为 MP3 字节偏移写入 `/tmp/qplay_fix/offset`，由临时 bind mount 的 `UpnpSource.seek` 副本读取偏移并让 APServer 用 HTTP Range 重拉。
+- **下一曲不再断开**：QQ 音乐下发 256/257 字节长 URL 时原厂 `GetMediaInfo` 的 `CurrentURI` 可能还指向上一首；bridge 实时校正 `CurrentURI`/`TrackURI`，并在自然曲终时衔接预排的 `NextURI`。
+- **新守护更克制**：不再根据 AUX 状态自动按电源键，也不改写用户选择的音源。
+- 维护：`python3 qplay-v5.1/wave.py status|install|restore`（默认 IP 192.168.10.5，可用 `--ip` 改）。
+- **注意**：v5.1 复用 `/mnt/nv/qplay_fix_daemon.sh` 路径，旧版 v4 守护脚本（`QPlay_Gapless_AntiNoise_Patch.zip` 或旧 WaveTouch v1.3.0 的“安装/修复并开启守护”）会覆盖回 v4；v1.4.0+ APP 已加检测保护，检测到 `/mnt/nv/qplay51/wave-bridge` 后禁用旧版守护安装/停止，阶段 2 也跳过旧组件写入。
+
 ## 3. 排错速查
 
 - **23 端口不通**：可能低功耗深度待机，先让用户按电源键开机；或阶段 1 未完成/上传超时。查日志 `logread | grep SoftwareUpdate | tail -30`。
