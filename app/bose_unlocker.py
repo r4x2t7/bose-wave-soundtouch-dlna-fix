@@ -37,7 +37,7 @@ except ImportError:
     lzo = None
 
 # ---- 常量 ----
-STU_URL = "https://github.com/r4x2t7/bose-wave-soundtouch-dlna-fix/releases/download/v1.1.0/Firmware_7.2.21_Official_STU.zip"
+STU_URL = "https://github.com/r4x2t7/bose-wave-soundtouch-dlna-fix/releases/download/v1.4.0/Firmware_7.2.21_Official_STU.zip"
 STU_URL_FALLBACK = "https://archive.org/download/bose-soundtouch-software-and-firmware/Firmware/2013-2015_No_Bluetooth/Airplay-1_Wave_SoundTouch/Airplay-1_WST_07.02.21.zip"
 STU_ZIP_NAME = "Firmware_7.2.21_Official_STU.zip"
 OFFICIAL_ZIP_SHA256 = "3d8f744cb6828a34"

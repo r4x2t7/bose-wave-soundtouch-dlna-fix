@@ -30,7 +30,7 @@
 
 ## 一、下载全部资源（全部放在 Releases Assets，不放 Git 源码仓库里）
 
-👉 **[前往 Releases 下载 v1.1.0 全部文件](https://github.com/r4x2t7/bose-wave-soundtouch-dlna-fix/releases/tag/v1.1.0)**
+👉 **[前往 Releases 下载 v1.4.0 全部文件（最新）](https://github.com/r4x2t7/bose-wave-soundtouch-dlna-fix/releases/tag/v1.4.0)**
 
 | 文件名 | 用途 |
 |---|---|

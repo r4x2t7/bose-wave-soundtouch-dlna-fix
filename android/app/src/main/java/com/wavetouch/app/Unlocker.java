@@ -108,7 +108,7 @@ public class Unlocker {
             return readAll(new FileInputStream(cache));
         }
         String[] urls = {
-            "https://github.com/r4x2t7/bose-wave-soundtouch-dlna-fix/releases/download/v1.1.0/Firmware_7.2.21_Official_STU.zip",
+            "https://github.com/r4x2t7/bose-wave-soundtouch-dlna-fix/releases/download/v1.4.0/Firmware_7.2.21_Official_STU.zip",
             "https://archive.org/download/bose-soundtouch-software-and-firmware/Firmware/2013-2015_No_Bluetooth/Airplay-1_Wave_SoundTouch/Airplay-1_WST_07.02.21.zip"
         };
         Exception last = null;

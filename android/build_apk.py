@@ -56,7 +56,7 @@ kpath = os.path.join(APP_DIR_SRC := os.path.join(ROOT, "app", "src", "main"), "a
 if not os.path.exists(kpath):
     import urllib.request
     os.makedirs(os.path.dirname(kpath), exist_ok=True)
-    kurl = "https://github.com/r4x2t7/bose-wave-soundtouch-dlna-fix/releases/download/v1.1.0/linux_patched.uimage"
+    kurl = "https://github.com/r4x2t7/bose-wave-soundtouch-dlna-fix/releases/download/v1.4.0/linux_patched.uimage"
     print("Downloading kernel asset from Release:", kurl)
     urllib.request.urlretrieve(kurl, kpath)
 
